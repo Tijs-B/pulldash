@@ -183,6 +183,38 @@ function orderChangeGroups<T extends { type: string }>(lines: T[]) {
 }
 
 /**
+ * A deleted line that is unique among each patch's deletions and deleted by
+ * both patches is gone in both versions. The two diffs may still place that
+ * delete on either side of an adjacent insert block, which would otherwise
+ * make the alignment report it as a change. Repeated content is left to the
+ * alignment because pairing it by content alone risks matching unrelated lines.
+ */
+function withoutMutualUniqueDeletes(
+  entriesA: PatchLineEntry[],
+  entriesB: PatchLineEntry[]
+): [PatchLineEntry[], PatchLineEntry[]] {
+  const deleteCounts = (entries: PatchLineEntry[]) => {
+    const counts = new Map<string, number>();
+    for (const entry of entries) {
+      if (entry.kind === "delete")
+        counts.set(entry.content, (counts.get(entry.content) ?? 0) + 1);
+    }
+    return counts;
+  };
+  const countsB = deleteCounts(entriesB);
+  const cancelled = new Set<string>();
+  for (const [content, count] of deleteCounts(entriesA)) {
+    if (count === 1 && countsB.get(content) === 1) cancelled.add(content);
+  }
+  if (cancelled.size === 0) return [entriesA, entriesB];
+  const strip = (entries: PatchLineEntry[]) =>
+    entries.filter(
+      (entry) => !(entry.kind === "delete" && cancelled.has(entry.content))
+    );
+  return [strip(entriesA), strip(entriesB)];
+}
+
+/**
  * Compute the interdiff between two versions of a commit's patch.
  *
  * @param patch1 Unified diff patch for the old version of the commit
@@ -204,8 +236,9 @@ export function computeInterdiff(patch1: string, patch2: string): string {
 
   const baseAtoB = baseLineMapper(entriesA, entriesB);
   const baseBtoA = baseLineMapper(entriesB, entriesA);
+  const [alignedA, alignedB] = withoutMutualUniqueDeletes(entriesA, entriesB);
   // Repeated context such as blank lines must not align unrelated patch windows.
-  const chunks = diffArrays(entriesA, entriesB, {
+  const chunks = diffArrays(alignedA, alignedB, {
     comparator: (a, b) =>
       a.content === b.content &&
       baseAtoB(a.baseLineNumber) === b.baseLineNumber,
@@ -230,8 +263,8 @@ export function computeInterdiff(patch1: string, patch2: string): string {
     if (!chunk.added && !chunk.removed) {
       // LCS equal: same content in both sequences.  Disambiguate by kind.
       for (const { content } of chunk.value) {
-        const ea = entriesA[idxA++];
-        const eb = entriesB[idxB++];
+        const ea = alignedA[idxA++];
+        const eb = alignedB[idxB++];
         if (ea.kind === "insert" && eb.kind === "delete") {
           // v1 added it; v2 removed it.  Net: line is gone in v2.
           pushFlat({
@@ -286,7 +319,7 @@ export function computeInterdiff(patch1: string, patch2: string): string {
     } else if (chunk.removed) {
       // Present in v1's patch sequence but not v2's.
       for (const { content } of chunk.value) {
-        const ea = entriesA[idxA++];
+        const ea = alignedA[idxA++];
         if (ea.kind === "insert") {
           // v1 deliberately added this line; v2 doesn't have it → delete.
           pushFlat({
@@ -320,7 +353,7 @@ export function computeInterdiff(patch1: string, patch2: string): string {
     } else {
       // Present in v2's patch sequence but not v1's.
       for (const { content } of chunk.value) {
-        const eb = entriesB[idxB++];
+        const eb = alignedB[idxB++];
         if (eb.kind === "insert") {
           // v2 deliberately added this line; v1 doesn't have it → insert.
           pushFlat({

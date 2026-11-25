@@ -613,4 +613,63 @@ describe("computeInterdiff", () => {
     expect(inserts.some((c) => c.includes("common_addition"))).toBe(false);
     expect(deletes.some((c) => c.includes("common_addition"))).toBe(false);
   });
+
+  test("distant unrelated changes stay in separate hunks at their real positions", () => {
+    const patch2 = [
+      "@@ -1,3 +1,4 @@",
+      "+brand_new_first_line",
+      " line1",
+      " line2",
+      " line3",
+      "@@ -50,3 +51,3 @@",
+      " farline1",
+      "-farline2",
+      "+farline2_changed",
+      " farline3",
+    ].join("\n");
+    const { fileDiff, lines } = interdiff("", patch2);
+    expect(fileDiff.hunks.length).toBe(2);
+    const far = lines.find((row) => row.text === "farline2");
+    expect(far?.oldLine).toBe(51);
+  });
+
+  test("a leading pure insert keeps old-side numbering", () => {
+    const patch2 = [
+      "@@ -1,3 +1,4 @@",
+      "+new_first_line",
+      " a",
+      " b",
+      " c",
+    ].join("\n");
+    const { lines } = interdiff("", patch2);
+    const first = lines.find((row) => row.text === "a");
+    expect(first?.oldLine).toBe(1);
+  });
+
+  test("a line both patches delete stays hidden when an adjacent insert block is placed differently", () => {
+    const patch1 = [
+      "@@ -1,5 +1,7 @@",
+      " line1",
+      "+new_block_1",
+      "+new_block_2",
+      " line2",
+      "-shared_delete_line",
+      "+replacement_line",
+      " line3",
+      " line4",
+    ].join("\n");
+    const patch2 = [
+      "@@ -1,5 +1,7 @@",
+      " line1",
+      " line2",
+      "-shared_delete_line",
+      "+new_block_1",
+      "+new_block_2",
+      "+replacement_line",
+      " line3",
+      " line4",
+    ].join("\n");
+    const { lines } = interdiff(patch1, patch2);
+    expect(lines.map((row) => row.text)).not.toContain("shared_delete_line");
+  });
 });
